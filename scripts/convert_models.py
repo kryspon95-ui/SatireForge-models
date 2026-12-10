@@ -67,13 +67,16 @@ def neucodec_encoder(out: Path) -> None:
         def forward(self, wav):            # [1, 1, N] float32 16 kHz
             return self.m.encode_code(wav)  # [1, 1, T] int
 
-    dummy = torch.randn(1, 1, 16000 * 5)
+    # Longueur FIXE (10 s à 16 kHz) : le suréchantillonnage « alias-free » de l'encodeur construit
+    # un noyau de convolution dépendant de la forme, que l'export ONNX ne sait pas rendre dynamique.
+    # L'app complète/coupe la référence à 10 s et ne garde que les codes de la partie réelle.
+    dummy = torch.randn(1, 1, 16000 * 10)
     out.parent.mkdir(parents=True, exist_ok=True)
-    torch.onnx.export(
-        Enc(model), (dummy,), str(out), opset_version=17,
-        input_names=["audio"], output_names=["codes"],
-        dynamic_axes={"audio": {2: "n"}, "codes": {2: "t"}},
-    )
+    with torch.no_grad():
+        torch.onnx.export(
+            Enc(model), (dummy,), str(out), opset_version=17,
+            input_names=["audio"], output_names=["codes"],
+        )
     print("Encodeur NeuCodec exporté :", out)
 
 
