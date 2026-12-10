@@ -35,11 +35,15 @@ jobs:
           hf download Qwen/Qwen2.5-1.5B-Instruct-GGUF qwen2.5-1.5b-instruct-q4_k_m.gguf --local-dir llm
           mv llm/qwen2.5-1.5b-instruct-q4_k_m.gguf $OUT/planner.gguf
 
-          hf download neuphonic/neutts-nano-french-q4-gguf --include "*.gguf" --local-dir neutts
-          mv "$(find neutts -name '*.gguf' | head -n1)" $OUT/neutts-backbone.gguf
+          # NeuTTS Nano French (backbone) n'est PAS republié : modèle soumis à conditions,
+          # l'app le télécharge depuis Hugging Face avec le jeton de l'utilisateur.
 
-          hf download neuphonic/neucodec-onnx-decoder --include "*.onnx" --local-dir neucodec
-          mv "$(find neucodec -name '*.onnx' | head -n1)" $OUT/neucodec_decoder.onnx
+          # Décodeur NeuCodec (optionnel : on continue s'il est inaccessible)
+          if hf download neuphonic/neucodec-onnx-decoder --include "*.onnx" --local-dir neucodec; then
+            mv "$(find neucodec -name '*.onnx' | head -n1)" $OUT/neucodec_decoder.onnx
+          else
+            echo "::warning::neucodec-onnx-decoder inaccessible (conditions ?)"
+          fi
 
           curl -L --fail -o piper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fr_FR-siwis-medium.tar.bz2
           tar xjf piper.tar.bz2
