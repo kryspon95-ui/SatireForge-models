@@ -73,7 +73,7 @@ jobs:
           # Versions figées : optimum 1.24 n'accepte pas les transformers récents.
           pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
           pip install "optimum[exporters]==1.24.0" "transformers==4.48.3" "diffusers==0.32.2" \
-                      "onnx==1.17.0" "onnxruntime==1.20.1" "huggingface_hub<0.30" "numpy<2" accelerate "onnxscript<0.3"
+                      "onnx==1.17.0" "onnxruntime==1.20.1" "huggingface_hub<0.30" "numpy<2" accelerate "onnxscript<0.3" onnx-ir
       - run: python scripts/convert_models.py sd-turbo --out /mnt/work/sd
       - name: Renommage et publication
         run: |
