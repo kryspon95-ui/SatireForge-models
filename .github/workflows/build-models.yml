@@ -1,0 +1,101 @@
+# Convertit les modèles et les publie dans la release « models-v1 ».
+# Lancement manuel : Actions → Build models → Run workflow (≈ 30 à 60 min).
+name: Build models
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/build-models.yml", "scripts/**"]
+
+permissions:
+  contents: write
+
+env:
+  TAG: models-v1
+  HF_HOME: /mnt/work/hf
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  # ---------------------------------------------------------------- fichiers prêts à l'emploi
+  base:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Espace de travail
+        run: sudo mkdir -p /mnt/work/out && sudo chown -R "$USER" /mnt/work
+      - name: Release
+        run: gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Modèles SatireForge v1" --notes-file RELEASE_NOTES.md
+      - run: pip install -U huggingface_hub
+      - name: Téléchargements
+        working-directory: /mnt/work
+        run: |
+          set -euo pipefail
+          OUT=/mnt/work/out
+          hf download Qwen/Qwen2.5-1.5B-Instruct-GGUF qwen2.5-1.5b-instruct-q4_k_m.gguf --local-dir llm
+          mv llm/qwen2.5-1.5b-instruct-q4_k_m.gguf $OUT/planner.gguf
+
+          hf download neuphonic/neutts-nano-french-q4-gguf --include "*.gguf" --local-dir neutts
+          mv "$(find neutts -name '*.gguf' | head -n1)" $OUT/neutts-backbone.gguf
+
+          hf download neuphonic/neucodec-onnx-decoder --include "*.onnx" --local-dir neucodec
+          mv "$(find neucodec -name '*.onnx' | head -n1)" $OUT/neucodec_decoder.onnx
+
+          curl -L --fail -o piper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fr_FR-siwis-medium.tar.bz2
+          tar xjf piper.tar.bz2
+          (cd "$(dirname "$(find . -type d -name espeak-ng-data | head -n1)")" && zip -qr $OUT/espeak-ng-data.zip espeak-ng-data)
+
+          curl -L --fail -o $OUT/speaker.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx
+
+          curl -L --fail -o whisper.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2
+          tar xjf whisper.tar.bz2
+          W="$(find . -type d -name 'sherpa-onnx-whisper-base' | head -n1)"
+          cp "$W/base-encoder.int8.onnx" $OUT/whisper-encoder.onnx
+          cp "$W/base-decoder.int8.onnx" $OUT/whisper-decoder.onnx
+          cp "$W/base-tokens.txt"        $OUT/whisper-tokens.txt
+          ls -lh $OUT
+      - name: Publication
+        run: gh release upload "$TAG" /mnt/work/out/* --clobber
+
+  # ---------------------------------------------------------------- encodeur NeuCodec (conversion fragile)
+  neucodec-encoder:
+    needs: base
+    runs-on: ubuntu-latest
+    continue-on-error: true   # si l'export échoue, l'app retombe sur la voix système
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo mkdir -p /mnt/work/out && sudo chown -R "$USER" /mnt/work
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: |
+          pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install neucodec onnx
+      - run: python scripts/convert_models.py neucodec-encoder --out /mnt/work/out/neucodec_encoder.onnx
+      - run: gh release upload "$TAG" /mnt/work/out/neucodec_encoder.onnx --clobber
+
+  # ---------------------------------------------------------------- SD-Turbo → ONNX int8
+  sd-turbo:
+    needs: base
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Libérer de l'espace disque
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo mkdir -p /mnt/work && sudo chown -R "$USER" /mnt/work
+          df -h / /mnt
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install "optimum-onnx[onnxruntime]" || pip install "optimum[exporters,onnxruntime]"
+          pip install diffusers transformers onnx onnxruntime huggingface_hub
+      - run: python scripts/convert_models.py sd-turbo --out /mnt/work/sd
+      - name: Renommage et publication
+        run: |
+          cd /mnt/work/sd
+          for f in unet.onnx text_encoder.onnx vae_decoder.onnx vocab.json merges.txt special_tokens_map.json; do
+            [ -f "$f" ] && mv "$f" "sd-$f"
+          done
+          ls -lh
+          gh release upload "$TAG" sd-* --clobber
